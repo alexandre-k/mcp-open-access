@@ -177,7 +177,10 @@ mod tests {
         let j = refusal_json("Agent News", "https://news.example/", "test");
         assert_eq!(j["error"], "bot");
         assert_eq!(j["mcp"], "https://news.example/mcp");
-        assert_eq!(link_header("https://news.example/"), "<https://news.example/mcp>; rel=\"service\", <https://news.example/llms.txt>; rel=\"describedby\"");
+        assert_eq!(
+            link_header("https://news.example/"),
+            "<https://news.example/mcp>; rel=\"service\", <https://news.example/llms.txt>; rel=\"describedby\""
+        );
         let r = robots_txt("Agent News", "https://news.example/", &["Googlebot".into()]);
         assert!(r.contains("User-agent: Googlebot\nAllow: /") && r.contains("Disallow: /") && r.contains("Allow: /mcp"));
     }

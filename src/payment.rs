@@ -23,10 +23,10 @@ mod bolt11;
 mod btcpay;
 mod store;
 
+pub use crate::accepts;
 pub use bolt11::Bolt11;
 #[cfg(feature = "btcpay")]
 pub use btcpay::{BtcPay, BtcPayError};
-pub use crate::accepts;
 pub use store::{MemoryStore, Store};
 
 use crate::{BoxFuture, now};

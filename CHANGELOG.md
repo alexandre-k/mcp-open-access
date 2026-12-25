@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- A new README. No change to the code.
+
 ## 0.3.0
 
 - Added `x402`: optional USDC per-call pricing (x402 v2 MCP transport).

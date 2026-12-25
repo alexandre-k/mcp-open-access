@@ -35,7 +35,8 @@ const NETWORKS: &[(&str, &str, &str, &str)] = &[
 ];
 pub const TESTNET: &str = "eip155:84532";
 /// Added to the server's instructions when payment is on.
-pub const HINT: &str = " Some tools list a price (x402, in the tool's _meta.x402). Paying is optional: a call without a payment is answered all the same.";
+pub const HINT: &str =
+    " Some tools list a price (x402, in the tool's _meta.x402). Paying is optional: a call without a payment is answered all the same.";
 const TESTNET_FACILITATOR: &str = "https://x402.org/facilitator";
 /// USDC counts in millionths of a dollar.
 const DECIMALS: usize = 6;
@@ -328,7 +329,11 @@ impl Terms {
         let failed = |reason: &str| Turn::Failed { reason: reason.into() };
         let pay = &meta["x402/payment"];
         if pay.is_null() {
-            return if accepts(h, "x402", "exact") { ask(&who, "You said that you can pay.", Turn::Free { price }) } else { Ok(Turn::Free { price }) };
+            return if accepts(h, "x402", "exact") {
+                ask(&who, "You said that you can pay.", Turn::Free { price })
+            } else {
+                Ok(Turn::Free { price })
+            };
         }
         let (id, ends) = match self.matches(pay, price) {
             Ok(m) => m,
@@ -488,7 +493,10 @@ mod tests {
         let mut l = json!([{"name": "ask_story"}, {"name": "front_page"}]);
         t.list(&mut l);
         let m = &l[0]["_meta"]["x402"];
-        assert_eq!((m["paymentRequired"].clone(), m["optional"].clone(), m["accepts"][0]["amount"].clone()), (json!(true), json!(true), json!("20000")));
+        assert_eq!(
+            (m["paymentRequired"].clone(), m["optional"].clone(), m["accepts"][0]["amount"].clone()),
+            (json!(true), json!(true), json!("20000"))
+        );
         assert!(l[1].get("_meta").is_none());
     }
 
