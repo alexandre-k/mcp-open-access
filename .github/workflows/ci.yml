@@ -24,6 +24,8 @@ jobs:
           cargo clippy --no-default-features --features guard -- -D warnings
           cargo clippy --no-default-features --features payment -- -D warnings
           cargo clippy --no-default-features --features btcpay -- -D warnings
+          cargo clippy --no-default-features --features x402-lightning -- -D warnings
+          cargo clippy --no-default-features --features phoenixd -- -D warnings
       - name: Tests, and the README's example
         run: cargo test
       - name: Check that it can be published

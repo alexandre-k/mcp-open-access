@@ -1,6 +1,6 @@
 [package]
 name = "mcp-open-access"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Keep an MCP server open to every agent, safely: recognise agents that sign their requests (Web Bot Auth), ask for Lightning or x402 payments, run OAuth 2.1, gate scrapers to MCP, and keep hidden text and secrets out"
@@ -11,7 +11,7 @@ keywords = ["mcp", "agents", "web-bot-auth", "lightning", "security"]
 categories = ["authentication", "web-programming::http-server"]
 
 [features]
-default = ["identity", "http", "guard", "payment", "btcpay", "x402", "oauth", "bots"]
+default = ["identity", "http", "guard", "payment", "btcpay", "x402", "x402-lightning", "phoenixd", "oauth", "bots"]
 # Check signatures. Needs a way to read an agent's keys: `http`, or your own `Fetch`.
 identity = ["dep:base64", "dep:http", "dep:ring", "dep:sfv", "dep:sha2", "dep:tracing", "dep:url"]
 # Read agents' keys with reqwest, from public addresses only.
@@ -25,6 +25,11 @@ payment = ["dep:base64", "dep:hex", "dep:http", "dep:ring", "dep:sha2", "dep:tra
 btcpay = ["payment", "dep:reqwest", "reqwest/json"]
 # Optional USDC per-call payment over x402 v2.
 x402 = ["dep:hex", "dep:http", "dep:reqwest", "reqwest/json", "dep:sha2", "dep:tokio", "tokio/rt", "dep:tracing"]
+# x402 v2 over Bitcoin Lightning (`exact` on `lnbtc`), both sides. The server's needs a
+# node of its own: `phoenixd`, or your own `Node`.
+x402-lightning = ["dep:hex", "dep:lightning-invoice", "dep:serde_json_canonicalizer", "dep:sha2", "dep:tracing"]
+# Invoices from a phoenixd, with reqwest.
+phoenixd = ["x402-lightning", "dep:reqwest"]
 # OAuth 2.1 authorization server core (DCR, PKCE S256, rotating refresh tokens) and sealed JSON tokens.
 oauth = ["dep:base64", "dep:hex", "dep:http", "dep:ring", "dep:serde", "dep:sha2", "dep:tracing", "dep:url"]
 # Framework-agnostic helpers that redirect automated scrapers to /mcp.
@@ -35,8 +40,10 @@ serde_json = "1"
 base64 = { version = "0.22", optional = true }
 hex = { version = "0.4", optional = true }
 http = { version = "1", optional = true }
+lightning-invoice = { version = "0.34", optional = true }
 ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+serde_json_canonicalizer = { version = "0.4", optional = true }
 sfv = { version = "0.17", optional = true }
 sha2 = { version = "0.10", optional = true }
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
@@ -50,7 +57,9 @@ symbi-invis-strip = { version = "=0.3.0", optional = true }
 zero-width-strip = { version = "=0.1.0", optional = true }
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "tokio"] }
+# Makes and signs test invoices.
+bitcoin = { version = "0.32", default-features = false, features = ["secp-recovery"] }
 indexmap = "2"
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt-multi-thread"] }
 # Cloudflare's signer, to check that what it signs is recognised here.

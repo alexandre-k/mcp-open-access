@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- Added `x402_lightning`: tool calls paid in bitcoin over Lightning with x402 v2's `exact` scheme on `lnbtc`, on testnet3 or mainnet. The server's side (`Seller`) checks proofs by itself, and the agent's side (`quote`) checks a demand before it is paid. `phoenixd` makes the invoices. Both features are on by default.
+
 ## 0.3.0
 
 - Added `x402`: optional USDC per-call pricing (x402 v2 MCP transport).

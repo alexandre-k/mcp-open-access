@@ -11,6 +11,8 @@
 //!   asks agents to pay over Lightning to go past it.
 //! - [`x402`] lists optional USDC per-call prices (x402 v2) without refusing
 //!   callers that have no wallet.
+//! - [`x402_lightning`] sells tool calls for bitcoin over Lightning (x402 v2, `exact` on
+//!   `lnbtc`), on testnet3 or mainnet, and checks such a demand for the agent that pays.
 //! - [`oauth`] provides an OAuth 2.1 authorization server core (DCR, PKCE S256,
 //!   rotating refresh tokens) and AES-256-GCM sealed JSON tokens.
 //! - [`bots`] redirects automated scrapers on HTML/JSON routes to `/mcp`.
@@ -29,13 +31,15 @@ pub mod oauth;
 pub mod payment;
 #[cfg(feature = "x402")]
 pub mod x402;
+#[cfg(feature = "x402-lightning")]
+pub mod x402_lightning;
 
 /// What the async methods of this crate's traits return.
-#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "oauth"))]
+#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth"))]
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Seconds since 1970.
-#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "oauth"))]
+#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth"))]
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
