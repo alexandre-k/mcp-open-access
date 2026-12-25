@@ -99,20 +99,18 @@ impl Store for MemoryStore {
     }
 
     fn grant_add<'a>(&'a self, id: &'a str, client_id: &'a str, subject: &'a str, now: i64, expires: i64) -> BoxFuture<'a, Result<(), String>> {
-        self.lock().grants.insert(
-            id.into(),
-            GrantRow { client_id: client_id.into(), subject: subject.into(), generation: 0, created: now, used: now, expires },
-        );
+        self.lock()
+            .grants
+            .insert(id.into(), GrantRow { client_id: client_id.into(), subject: subject.into(), generation: 0, created: now, used: now, expires });
         Box::pin(async { Ok(()) })
     }
 
     fn grant<'a>(&'a self, id: &'a str, now: i64) -> BoxFuture<'a, Result<Option<Grant>, String>> {
-        let g = self
-            .lock()
-            .grants
-            .get(id)
-            .filter(|g| g.expires > now)
-            .map(|g| Grant { client_id: g.client_id.clone(), subject: g.subject.clone(), generation: g.generation });
+        let g = self.lock().grants.get(id).filter(|g| g.expires > now).map(|g| Grant {
+            client_id: g.client_id.clone(),
+            subject: g.subject.clone(),
+            generation: g.generation,
+        });
         Box::pin(async move { Ok(g) })
     }
 

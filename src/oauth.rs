@@ -286,7 +286,16 @@ impl Server {
     pub fn new(issuer: &str, name: &str, scope: &str, key: [u8; 32], store: impl Store + 'static) -> Self {
         let issuer = issuer.trim_end_matches('/').to_string();
         let docs_url = format!("{issuer}/llms.txt");
-        Server { issuer, name: name.into(), scope: scope.into(), docs_url, key, prefixes: Prefixes::default(), store: Box::new(store), used_codes: Mutex::default() }
+        Server {
+            issuer,
+            name: name.into(),
+            scope: scope.into(),
+            docs_url,
+            key,
+            prefixes: Prefixes::default(),
+            store: Box::new(store),
+            used_codes: Mutex::default(),
+        }
     }
 
     #[must_use]
@@ -390,11 +399,7 @@ impl Server {
             return Err(OAuthError::new(StatusCode::BAD_REQUEST, "invalid_redirect_uri", "give one to ten redirect_uris"));
         }
         if let Some(bad) = uris.iter().find(|u| !redirect_ok(u)) {
-            return Err(OAuthError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_redirect_uri",
-                format!("not an allowed redirect uri: {}", clip(bad, 100)),
-            ));
+            return Err(OAuthError::new(StatusCode::BAD_REQUEST, "invalid_redirect_uri", format!("not an allowed redirect uri: {}", clip(bad, 100))));
         }
         for (field, only) in [("grant_types", ["authorization_code", "refresh_token"].as_slice()), ("response_types", ["code"].as_slice())] {
             if let Some(a) = b[field].as_array()
@@ -515,14 +520,7 @@ impl Server {
         if !client.redirect_uris.contains(&q.ru) {
             return Err("the return address it gave is not one it registered.".into());
         }
-        Ok(PendingRequest {
-            client_id: q.cl,
-            client_name: client.name,
-            redirect_uri: q.ru,
-            challenge: q.ch,
-            state: q.st,
-            token: req_token.into(),
-        })
+        Ok(PendingRequest { client_id: q.cl, client_name: client.name, redirect_uri: q.ru, challenge: q.ch, state: q.st, token: req_token.into() })
     }
 
     /// Re-seal a pending request with a fresh expiry (e.g. after a wrong password).
@@ -677,10 +675,7 @@ impl Server {
     pub async fn revoke(&self, h: &HeaderMap, f: &HashMap<String, String>, now: i64) -> Result<(), OAuthError> {
         self.authenticate_client(h, f).await?;
         let t = f.get("token").map(String::as_str).unwrap_or("");
-        let g = self
-            .open(&self.prefixes.refresh, "r", t, now)
-            .or_else(|| self.open(&self.prefixes.access, "a", t, now))
-            .map(|c| c.g);
+        let g = self.open(&self.prefixes.refresh, "r", t, now).or_else(|| self.open(&self.prefixes.access, "a", t, now)).map(|c| c.g);
         if let Some(g) = g {
             let _ = self.store.grant_delete(&g, None).await;
         }
