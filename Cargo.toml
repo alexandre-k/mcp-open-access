@@ -1,0 +1,51 @@
+[package]
+name = "mcp-open-access"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Keep an MCP server open to every agent, safely: recognise agents that sign their requests (Web Bot Auth), refuse hidden text and secrets coming in, and redact them going out"
+license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/mcp-open-access"
+readme = "README.md"
+keywords = ["mcp", "agents", "web-bot-auth", "http-signatures", "security"]
+categories = ["authentication", "web-programming::http-server"]
+
+[features]
+default = ["identity", "http", "guard"]
+# Check signatures. Needs a way to read an agent's keys: `http`, or your own `Fetch`.
+identity = ["dep:base64", "dep:http", "dep:ring", "dep:sfv", "dep:sha2", "dep:tracing", "dep:url"]
+# Read agents' keys with reqwest, from public addresses only.
+http = ["identity", "dep:reqwest", "dep:tokio"]
+# Screen what tools are sent, and clean what they answer.
+guard = ["dep:assay-canonical", "dep:scrubber", "dep:symbi-invis-strip", "dep:zero-width-strip"]
+
+[dependencies]
+serde_json = "1"
+base64 = { version = "0.22", optional = true }
+http = { version = "1", optional = true }
+ring = { version = "0.17", optional = true }
+sfv = { version = "0.17", optional = true }
+sha2 = { version = "0.10", optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+url = { version = "2", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }
+tokio = { version = "1", default-features = false, features = ["net"], optional = true }
+# Pinned: a new version can change what is refused or redacted.
+assay-canonical = { version = "=9.1.0", optional = true }
+scrubber = { version = "=1.0.0", default-features = false, optional = true }
+symbi-invis-strip = { version = "=0.3.0", optional = true }
+zero-width-strip = { version = "=0.1.0", optional = true }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+indexmap = "2"
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt-multi-thread"] }
+# Cloudflare's signer, to check that what it signs is recognised here.
+web-bot-auth = "0.9"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "server"
+required-features = ["http", "guard"]
