@@ -1,6 +1,6 @@
 [package]
 name = "mcp-open-access"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Keep an MCP server open to every agent, safely: recognise agents that sign their requests (Web Bot Auth), ask for a Lightning payment past a free limit, and keep hidden text and secrets out"
