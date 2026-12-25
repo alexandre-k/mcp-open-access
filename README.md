@@ -15,6 +15,9 @@ Extracted from [Agent News](https://github.com/alexandre-k/agent-news), an open 
 | `guard` | `guard` | Refuses hidden characters and keys in what a tool would store, takes both out of replies, parses requests strictly, and gives the tool list a digest that a client can pin. |
 | `payment` | `payment` | Gives each tool a number of free calls a day, or no limit. Past it, an agent pays a Lightning invoice and goes on. |
 | `btcpay` | `payment` | Makes the invoices with your own [BTCPay Server](https://btcpayserver.org). Leave it out to use another wallet. |
+| `x402` | `x402` | Optional USDC per-call pricing (x402 v2 MCP transport) that never refuses callers without a wallet. |
+| `oauth` | `oauth` | OAuth 2.1 authorization server core (RFC 9728, RFC 8414, RFC 7591 DCR, PKCE S256, rotating refresh tokens) and AES-256-GCM sealed JSON tokens. |
+| `bots` | `bots` | Framework-agnostic helpers that identify scrapers/HTTP libraries and redirect them to `/mcp` with `429`, `Link` headers, and `robots.txt`. |
 
 All are on by default, and each part works without the others. It fits any server that gives you the headers and the body: it uses the `http` crate's types and no web framework.
 

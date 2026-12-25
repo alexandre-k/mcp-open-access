@@ -26,6 +26,7 @@ mod store;
 pub use bolt11::Bolt11;
 #[cfg(feature = "btcpay")]
 pub use btcpay::{BtcPay, BtcPayError};
+pub use crate::accepts;
 pub use store::{MemoryStore, Store};
 
 use crate::{BoxFuture, now};
@@ -675,19 +676,6 @@ pub fn error(challenge: &Value, message: &str, failed: Option<&str>) -> Value {
         return json!({"code": -32043, "message": "Payment Verification Failed", "data": data});
     }
     json!({"code": -32042, "message": "Payment Required", "data": data})
-}
-
-/// Whether the caller's `Accept-Payment` names this method and intent, such as
-/// `lightning/charge`: the header of draft-httpauth-payment, with q=0 for "no". A bare
-/// `*/*` doesn't count, since it says nothing about this method.
-#[must_use]
-pub fn accepts(headers: &HeaderMap, method: &str, intent: &str) -> bool {
-    headers.get_all("accept-payment").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|r| {
-        let mut p = r.split(';').map(str::trim);
-        let name = p.next().unwrap_or("").to_ascii_lowercase();
-        let q = p.find_map(|x| x.strip_prefix("q=").or_else(|| x.strip_prefix("Q="))).map_or(Some(1.0), |q| q.parse::<f32>().ok());
-        name.split_once('/').is_some_and(|(m, i)| m == method && (i == intent || i == "*")) && q.is_some_and(|q| q > 0.0)
-    })
 }
 
 /// 32 bytes in lowercase hex.
