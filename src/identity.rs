@@ -19,6 +19,7 @@ mod fetch;
 #[cfg(feature = "http")]
 pub use fetch::{PublicHttp, PublicResolver};
 
+use crate::now;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use http::HeaderMap;
@@ -27,10 +28,7 @@ use sfv::{BareItem, Dictionary, FieldType, InnerList, Item, List, ListEntry, Par
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const TAG: &str = "web-bot-auth";
 const WELL_KNOWN: &str = "/.well-known/http-message-signatures-directory";
@@ -329,7 +327,7 @@ pub struct Document {
     pub body: Vec<u8>,
 }
 
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::BoxFuture;
 
 /// How an agent's published keys are read. [`PublicHttp`] is one; write your own to use
 /// the client your server already has.
@@ -463,10 +461,6 @@ fn verify(c: &Claim, key: &[u8]) -> Result<(), Identity> {
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
         .verify(c.base.as_bytes(), &c.signature)
         .map_err(|_| Invalid("the signature does not match the request".into()))
-}
-
-fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// An https address that is not plainly internal: no bare or internal name, and no
