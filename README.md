@@ -39,38 +39,43 @@ The whole server is one short file, [`examples/server.rs`](examples/server.rs).
 
 ## In your server
 
-`cargo add mcp-open-access`. It works with any framework: give it the headers and the body.
+It works with any framework: give it the headers and the body.
+
+```sh
+cargo add mcp-open-access http serde_json
+cargo add tokio --features full
+```
 
 ```rust
 use mcp_open_access::guard::{self, Guard};
 use mcp_open_access::identity::{Identity, PublicHttp, Request, Verifier};
 
-# tokio::runtime::Runtime::new()?.block_on(async {
-// Once, when the server starts.
-let verifier = Verifier::new(PublicHttp::new()?);
-let guard = Guard::builder().secrets_from_env().build()?;
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Once, when the server starts.
+    let verifier = Verifier::new(PublicHttp::new()?);
+    let guard = Guard::builder().secrets_from_env().build()?;
 
-// For each request.
-let headers = http::HeaderMap::new();
-let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_note","arguments":{"text":"hello\u200b"}}}"#;
-let message = guard::parse(body)?;
-let request = Request { headers: &headers, body, method: "POST", path: "/mcp", query: None, public_url: "https://mcp.example" };
+    // For each request.
+    let headers = http::HeaderMap::new();
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_note","arguments":{"text":"hello\u200b"}}}"#;
+    let message = guard::parse(body)?;
+    let request = Request { headers: &headers, body, method: "POST", path: "/mcp", query: None, public_url: "https://mcp.example" };
 
-// Nobody has to sign. The closure says whether an agent's keys may be looked up now:
-// limit that for each caller, since anyone can name any address.
-let who = verifier.check(&request, || true).await;
-assert_eq!(who, Identity::None);
+    // Nobody has to sign. The closure says whether an agent's keys may be looked up now:
+    // limit that for each caller, since anyone can name any address.
+    let who = verifier.check(&request, || true).await;
+    assert_eq!(who, Identity::None);
 
-// A zero-width space, which a person would never see.
-let problem = guard.check(&message["params"]["arguments"]);
-assert_eq!(problem, Some(guard::Finding::Hidden));
+    // A zero-width space, which a person would never see.
+    let problem = guard.check(&message["params"]["arguments"]);
+    assert_eq!(problem, Some(guard::Finding::Hidden));
 
-let mut reply = serde_json::json!({"content": [{"type": "text", "text": "clean\u{200b}ed"}]});
-guard.clean(&mut reply);
-assert_eq!(reply["content"][0]["text"], "cleaned");
-# Ok::<(), Box<dyn std::error::Error>>(())
-# })?;
-# Ok::<(), Box<dyn std::error::Error>>(())
+    let mut reply = serde_json::json!({"content": [{"type": "text", "text": "clean\u{200b}ed"}]});
+    guard.clean(&mut reply);
+    assert_eq!(reply["content"][0]["text"], "cleaned");
+    Ok(())
+}
 ```
 
 ## Pick your parts
@@ -100,33 +105,33 @@ Ten free searches a day, then 500 satoshis for ten more. Nobody is asked before 
 use mcp_open_access::payment::{BtcPay, Call, Entry, Gate, MemoryStore, Offer};
 use serde_json::json;
 
-# tokio::runtime::Runtime::new()?.block_on(async {
-// Once, when the server starts. The key only needs to create and view invoices.
-let wallet = BtcPay::new("https://btcpay.example", "YourStoreId", "your-api-key")?;
-let secret = [7; 32]; // Your own 32 random bytes, the same after a restart.
-let gate = Gate::new("Example", "mcp.example", &secret, wallet, MemoryStore::default())
-    // Ten free searches a day, then 500 satoshis for ten more.
-    .offer("search", Offer { free: Some(10), sats: 500, uses: 10, buys: "10 more searches".into() })
-    // No limit: nobody is ever asked.
-    .offer("read", Offer { free: None, sats: 0, uses: 0, buys: String::new() });
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Once, when the server starts. The key only needs to create and view invoices.
+    let wallet = BtcPay::new("https://btcpay.example", "YourStoreId", "your-api-key")?;
+    let secret = [7; 32]; // Your own 32 random bytes, the same after a restart.
+    let gate = Gate::new("Example", "mcp.example", &secret, wallet, MemoryStore::default())
+        // Ten free searches a day, then 500 satoshis for ten more.
+        .offer("search", Offer { free: Some(10), sats: 500, uses: 10, buys: "10 more searches".into() })
+        // No limit: nobody is ever asked.
+        .offer("read", Offer { free: None, sats: 0, uses: 0, buys: String::new() });
 
-// For each `tools/call`.
-let headers = http::HeaderMap::new();
-let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"q": "hi"}}});
-match gate.enter(&Call { caller: "203.0.113.7", headers: &headers, message: &message }).await {
-    Entry::Go(pass) => {
-        let mut result = json!({"isError": false, "content": []}); // Run the tool here.
-        if result["isError"] == true {
-            gate.give_back(&pass).await;
+    // For each `tools/call`.
+    let headers = http::HeaderMap::new();
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"q": "hi"}}});
+    match gate.enter(&Call { caller: "203.0.113.7", headers: &headers, message: &message }).await {
+        Entry::Go(pass) => {
+            let mut result = json!({"isError": false, "content": []}); // Run the tool here.
+            if result["isError"] == true {
+                gate.give_back(&pass).await;
+            }
+            pass.note(&mut result); // A receipt, when the call came with a payment.
         }
-        pass.note(&mut result); // A receipt, when the call came with a payment.
+        // The whole answer, which says how to pay.
+        Entry::Stop(answer) => println!("{answer}"),
     }
-    // The whole answer, which says how to pay.
-    Entry::Stop(answer) => println!("{answer}"),
+    Ok(())
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
-# })?;
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 - **Any Lightning wallet can pay.** The answer holds an ordinary invoice. The agent pays it and calls again, and the server asks the wallet whether the money came.
