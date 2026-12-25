@@ -88,6 +88,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `payment` | Free calls up to a daily limit you set for each tool, or no limit. Past it, a Lightning invoice. |
 | `btcpay` | Makes those invoices with your own [BTCPay Server](https://btcpayserver.org), so nobody else holds the money. |
 | `x402` | A price in USDC for each call, for agents that can pay. Those without a wallet are still answered. |
+| `x402-lightning` | Tool calls sold for bitcoin over Lightning with x402, on testnet3 or mainnet. Also the paying agent's side: it checks what a server asks before anyone pays. |
+| `phoenixd` | Makes those invoices with your own [phoenixd](https://phoenix.acinq.co/server). Leave it out to use another node. |
 | `oauth` | The core of an OAuth 2.1 server for MCP: client registration, PKCE, refresh tokens that change on each use, revocation. |
 | `bots` | Recognises scrapers and HTTP libraries on your web pages, and gives you the `429`, `Link` header and `robots.txt` that point them to `/mcp`. |
 
@@ -141,6 +143,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **`MemoryStore` forgets on a restart.** For real use, write a `Store` for your database, so that nobody loses what they paid for.
 - **To count calls yourself**, or give more for free to some callers, use `Gate::past_limit` when your own limit is reached.
 
+## Bitcoin over x402
+
+`x402_lightning` is x402's own scheme for Lightning. Unlike the two above, a call to a tool sold this way isn't answered until it is paid, so use it for something nobody needs, such as a tip.
+
+```rust
+use mcp_open_access::x402_lightning::{Entry, MemoryUsed, Network, Phoenixd, RECEIPT, Sale, Seller};
+use serde_json::{Value, json};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Once, when the server starts. This one word goes from test money to real money, and
+    // the node has to be on the same network.
+    let network = Network::parse("testnet3").expect("testnet3 or mainnet");
+    // The limited password makes invoices and can't spend.
+    let node = Phoenixd::new("http://127.0.0.1:9740", "limited-password")?;
+    // For real use, write a `Used` for your database: a payment has to count once, also after a restart.
+    let tips = Seller::new("https://mcp.example/mcp", network, node, MemoryUsed::default());
+
+    // For each call to the tool `tip`.
+    let params = json!({"name": "tip", "arguments": {}});
+    let sale = Sale {
+        caller: "203.0.113.7",
+        tool: "tip",
+        description: "A tip",
+        message: "A tip is optional.",
+        sats: 100,
+        arguments: params.get("arguments"),
+        meta: &params["_meta"],
+    };
+    let result: Value = match tips.enter(&sale).await {
+        Entry::Go { receipt, .. } => json!({"content": [{"type": "text", "text": "Thank you."}], "isError": false, "_meta": {RECEIPT: receipt}}),
+        Entry::Stop(asked) => asked, // The invoice, or why there is none.
+    };
+    println!("{result}");
+    Ok(())
+}
+```
+
+- **The agent's side** is `quote`, which checks the demand, and `Quote::payment`, which makes the proof from the preimage that the wallet gives back.
+- **The node must be yours alone.** With a node shared with others, one of them could pay itself and use the proof here.
+- **A wallet that gives no preimage can't pay this way.**
+
 ## Good to know
 
 - **A signature proves control of an address.** It does not say that the agent is honest or well known.
@@ -149,7 +193,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **A signature without a nonce can be sent again** until it expires, which is a day at most. One with a nonce counts once, for each running server.
 - **The guard looks for known patterns.** It lowers the risk of prompt injection and leaked keys, and does not remove it.
 - **Tell callers apart by an address you can trust**: the connection's, or the one your own proxy sets.
-- This code has not been audited, and payment has been tested with a stand-in wallet, not yet with real money.
+- This code has not been audited, and payment has been tested with stand-in wallets and nodes, not yet with a real one.
 
 ## Questions
 
