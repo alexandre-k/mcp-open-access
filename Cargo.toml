@@ -1,6 +1,6 @@
 [package]
 name = "mcp-open-access"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Keep an MCP server open to every agent, safely: recognise agents that sign their requests (Web Bot Auth), ask for Lightning or x402 payments, run OAuth 2.1, gate scrapers to MCP, and keep hidden text and secrets out"
@@ -35,9 +35,25 @@ oauth = ["dep:base64", "dep:hex", "dep:http", "dep:ring", "dep:serde", "dep:sha2
 # Framework-agnostic helpers that redirect automated scrapers to /mcp.
 bots = []
 
+# --- Multi-protocol HTTP 402 ("Payment Required") library ---
+# Role features: compile only server or client code as needed.
+server = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:url"]
+client = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:url"]
+# Protocol features (x402 is also defined above for legacy MCP support; these add L402, MPP, Cashu).
+l402 = ["dep:base64", "dep:hex", "dep:ring", "dep:sha2", "dep:subtle"]
+mpp = ["dep:base64", "dep:hex", "dep:ring", "dep:serde", "dep:serde_json_canonicalizer", "dep:sha2", "dep:subtle"]
+cashu = ["dep:base64", "dep:bech32", "dep:hex", "dep:serde", "dep:sha2"]
+# Transport & framework adapters.
+mcp = ["dep:base64", "dep:serde"]
+axum = ["server", "dep:axum"]
+reqwest = ["client", "dep:reqwest"]
+# Note: `reqwest` feature enables the reqwest client wrapper; `reqwest` dependency is also used by `http`/`btcpay`/`x402`/`phoenixd`.
+
 [dependencies]
 serde_json = "1"
+axum = { version = "0.8", default-features = false, features = ["json"], optional = true }
 base64 = { version = "0.22", optional = true }
+bech32 = { version = "0.11", optional = true }
 hex = { version = "0.4", optional = true }
 http = { version = "1", optional = true }
 lightning-invoice = { version = "0.34", optional = true }
@@ -46,6 +62,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json_canonicalizer = { version = "0.4", optional = true }
 sfv = { version = "0.17", optional = true }
 sha2 = { version = "0.10", optional = true }
+subtle = { version = "2.6", optional = true }
+thiserror = { version = "2", optional = true }
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
 url = { version = "2", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"], optional = true }

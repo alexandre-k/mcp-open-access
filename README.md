@@ -92,12 +92,93 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `phoenixd` | Makes those invoices with your own [phoenixd](https://phoenix.acinq.co/server). Leave it out to use another node. |
 | `oauth` | The core of an OAuth 2.1 server for MCP: client registration, PKCE, refresh tokens that change on each use, revocation. |
 | `bots` | Recognises scrapers and HTTP libraries on your web pages, and gives you the `429`, `Link` header and `robots.txt` that point them to `/mcp`. |
+| `server` | Framework-agnostic HTTP 402 `PaymentServer`: authz-before-settlement extraction, simultaneous multi-protocol `402` challenges, deterministic proof dispatch, shared one-shot Lightning invoices, and cross-protocol `ReplayStore`. |
+| `client` | Transport-agnostic HTTP 402 `PaymentClient`: multi-protocol challenge parsing, `Accept-Payment` negotiation, priority rail selection, fail-closed `SpendingPolicy`, and pluggable wallet traits. |
+| `l402` | L402 (Lightning Labs) `WWW-Authenticate: L402` / `LSAT` challenges and chained HMAC-SHA256 macaroons with client-side caveat attenuation. |
+| `mpp` | Machine Payments Protocol (`draft-httpauth-payment-01`): `Accept-Payment`, JCS (RFC 8785) `request` encoding, HMAC-bound `id`, RFC 9530 `Content-Digest`, and RFC 9457 Problem Details. |
+| `cashu` | Cashu NUT-24 (`X-Cashu`): NUT-18 (`creqA`) & NUT-26 (`creqB`) payment requests, `cashuB` v4 tokens, `400` validation responses, and client-side NUT-10 P2PK lock hardening. |
+| `mcp` | Transport-neutral MCP JSON-RPC payment codecs for x402 (`PaymentRequired`, `_meta["x402/payment"]`) and MPP (`-32042`, `_meta["org.paymentauth/credential"]`). |
+| `axum` | Optional Axum response/outcome helpers for `PaymentServer`. |
+| `reqwest` | Optional `PayingHttpClient` wrapper for `reqwest` with bounded single-retry 402 handling. |
 
-All are on by default. To take only the guard:
+All default MCP features are on by default. To depend only on the HTTP 402 server or client:
 
 ```toml
-mcp-open-access = { version = "0.3", default-features = false, features = ["guard"] }
+# Server binary (only server + desired protocols)
+mcp-open-access = { version = "0.4", default-features = false, features = ["server", "x402", "l402", "mpp", "cashu", "axum"] }
+
+# Client binary (only client + desired protocols)
+mcp-open-access = { version = "0.4", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest"] }
 ```
+
+## Multi-protocol HTTP 402 (`server` & `client`)
+
+Separate **server** and **client** codebases can both depend on `mcp-open-access` with role-specific feature flags:
+
+| Protocol | Challenge Header | Proof Header | Receipt / Error |
+| :--- | :--- | :--- | :--- |
+| **x402** (v2 / v1 compat) | `PAYMENT-REQUIRED` (Base64 JSON) | `PAYMENT-SIGNATURE` (or `X-PAYMENT`) | `PAYMENT-RESPONSE` (always emitted, even on failure) |
+| **L402** | `WWW-Authenticate: L402 macaroon="...", invoice="..."` | `Authorization: L402 <macaroon>:<preimage>` | Local HMAC + `SHA256(preimage)` check |
+| **MPP** (`draft-httpauth-payment-01`) | `WWW-Authenticate: Payment ...` + `Cache-Control: no-store` | `Payment-Authorization: Payment ...` | `Payment-Receipt` / `402` `application/problem+json` |
+| **Cashu** (NUT-24) | `X-Cashu: creqA...` / `creqB...` | `X-Cashu: cashuB...` | `400` on invalid mint/unit/amount/lock |
+
+### Server side (`PaymentServer`)
+
+```rust
+use std::sync::Arc;
+use mcp_open_access::core::{HeaderMap, PaymentTerms, RequestSnapshot};
+use mcp_open_access::server::{InMemoryReplayStore, PaymentServer, ServerConfig, VerificationOutcome};
+
+async fn handle_request(server: &PaymentServer, req: &RequestSnapshot, headers: &HeaderMap) {
+    let terms = PaymentTerms::one_shot_sats(100, 300);
+
+    // 1. Authz-before-settlement: inspect credential presence before touching funds.
+    if server.extract_credential(headers).is_none() {
+        let challenge = server.issue_challenge(req, &terms).await.unwrap();
+        // Return HTTP 402 with challenge.headers and challenge.body.
+        let _ = challenge;
+        return;
+    }
+
+    // 2. Run your own Bearer/session/ACL checks here before verifying payment.
+
+    // 3. Verify and settle deterministically with cross-protocol ReplayStore protection.
+    match server.verify_and_settle(req, headers, &terms).await.unwrap() {
+        VerificationOutcome::Accepted { receipt, response_headers } => {
+            let _ = (receipt, response_headers);
+        }
+        VerificationOutcome::Rejected { status, headers, body, .. } => {
+            let _ = (status, headers, body);
+        }
+    }
+}
+```
+
+### Client side (`PaymentClient`)
+
+```rust
+use std::collections::HashMap;
+use mcp_open_access::client::{PaymentClient, RailPreference, SpendingPolicy};
+use mcp_open_access::core::Unit;
+
+fn build_client() -> PaymentClient {
+    let mut max_per_request = HashMap::new();
+    max_per_request.insert(Unit::Sat, 1_000);
+
+    let policy = SpendingPolicy {
+        max_per_request,
+        // `allow_insecure_http_for_tests` defaults to `false` (HTTPS required).
+        ..Default::default()
+    };
+
+    PaymentClient::new(policy, RailPreference::default_order())
+    // Attach `.with_lightning_wallet(...)`, `.with_x402_signer(...)`, `.with_cashu_wallet(...)`
+}
+```
+
+- **Fail-closed defaults:** `SpendingPolicy` rejects non-HTTPS URLs, unconfigured units, amounts exceeding per-request/domain/global caps, short TTLs, mismatched BOLT11 `http:1` `description_hash` / `payTo`, and Cashu NUT-10 P2PK locks with alternate spend paths (`refund`, `locktime`, extra `pubkeys`, `n_sigs != 1`).
+- **Cross-protocol replay protection:** `ReplayStore` keys Lightning proofs by `lnbtc:<payment_hash>` across `x402`, `l402`, and `mpp` so a preimage spent on one protocol cannot be replayed on another. Use a durable database-backed `ReplayStore` in production (`InMemoryReplayStore` is for tests/local dev only).
+- **Secret redaction & constant-time checks:** Secrets use `Redacted<T>` (`[REDACTED]` in `Debug`/`Display`) and constant-time HMAC/byte comparisons.
 
 ## Free first, then a few cents
 

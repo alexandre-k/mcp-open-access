@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added standalone, multi-protocol HTTP 402 (`Payment Required`) library gated by role (`server`, `client`), protocol (`x402`, `l402`, `mpp`, `cashu`), and adapter (`mcp`, `axum`, `reqwest`) feature flags:
+  - `core`: multi-value `HeaderMap`, `RequestSnapshot` (`http:1` `description_hash`, RFC 9530 `Content-Digest`, TLS enforcement), `Amount`/`Unit`/`Network`/`PaymentTerms`, `Redacted<T>`, constant-time HMAC/comparison helpers, and BOLT11 signature/binding inspection.
+  - `protocols`: pluggable `ChallengeIssuer`/`CredentialVerifier`/`ChallengeParser`/`PaymentExecutor` abstractions with full support for **x402** (v2 + optional v1 compat, `lnbtc`, `FacilitatorClient`, always-emitted `PAYMENT-RESPONSE`), **L402** (macaroons with client-side caveat attenuation, `LSAT` client compat), **MPP** (`draft-httpauth-payment-01`, `Accept-Payment`, JCS RFC 8785, HMAC-bound `id`, RFC 9457 Problem Details), and **Cashu** (NUT-24, NUT-18 `creqA`, NUT-26 `creqB`, `cashuB` v4 tokens, NUT-10 P2PK lock hardening).
+  - `server`: `PaymentServer` with authz-before-settlement `extract_credential`, simultaneous multi-protocol `402` challenges, deterministic dispatch, shared one-shot Lightning invoices, cross-protocol `ReplayStore` + `InMemoryReplayStore`, `Idempotency-Key` support, and optional `axum` helpers.
+  - `client`: `PaymentClient` with rail selection, fail-closed `SpendingPolicy`, pluggable wallet traits, and optional `reqwest` `PayingHttpClient` (bounded single retry).
+  - `mcp`: transport-neutral MCP JSON-RPC payment codecs for x402 and MPP (`-32042`, `_meta`).
+
 ## 0.4.0
 
 - Added `x402_lightning`: tool calls paid in bitcoin over Lightning with x402 v2's `exact` scheme on `lnbtc`, on testnet3 or mainnet. The server's side (`Seller`) checks proofs by itself, and the agent's side (`quote`) checks a demand before it is paid. `phoenixd` makes the invoices. Both features are on by default.

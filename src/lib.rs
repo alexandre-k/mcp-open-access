@@ -16,6 +16,11 @@
 //! - [`oauth`] provides an OAuth 2.1 authorization server core (DCR, PKCE S256,
 //!   rotating refresh tokens) and AES-256-GCM sealed JSON tokens.
 //! - [`bots`] redirects automated scrapers on HTML/JSON routes to `/mcp`.
+//! - [`core`], [`protocols`], [`server`], [`client`], and [`mcp`] provide a
+//!   standalone, multi-protocol HTTP 402 (`Payment Required`) library supporting
+//!   **x402** (v2 + v1 compat), **L402**, **MPP** (`draft-httpauth-payment-01`),
+//!   and **Cashu** (NUT-24), gated by role (`server`, `client`), protocol
+//!   (`x402`, `l402`, `mpp`, `cashu`), and adapter (`mcp`, `axum`, `reqwest`) features.
 //!
 //! Each part is a feature that works without the others.
 
@@ -34,13 +39,24 @@ pub mod x402;
 #[cfg(feature = "x402-lightning")]
 pub mod x402_lightning;
 
+#[cfg(any(feature = "server", feature = "client"))]
+pub mod core;
+#[cfg(any(feature = "server", feature = "client"))]
+pub mod protocols;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "client")]
+pub mod client;
+#[cfg(all(feature = "mcp", any(feature = "server", feature = "client")))]
+pub mod mcp;
+
 /// What the async methods of this crate's traits return.
-#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth"))]
+#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth", feature = "server", feature = "client"))]
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Seconds since 1970.
-#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth"))]
-fn now() -> i64 {
+#[cfg(any(feature = "identity", feature = "payment", feature = "x402", feature = "x402-lightning", feature = "oauth", feature = "server", feature = "client"))]
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
@@ -61,3 +77,6 @@ pub fn accepts(headers: &http::HeaderMap, method: &str, intent: &str) -> bool {
 #[cfg(all(doctest, feature = "http", feature = "guard", feature = "btcpay"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
+
+#[cfg(all(test, feature = "server", feature = "client", feature = "l402", feature = "mpp", feature = "cashu", feature = "mcp"))]
+mod tests_402;
