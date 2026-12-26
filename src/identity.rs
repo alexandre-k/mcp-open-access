@@ -362,10 +362,46 @@ impl Verifier {
     }
 
     async fn check_at(&self, r: &Request<'_>, now: i64, may_fetch: impl FnOnce() -> bool) -> Identity {
+        let start = std::time::Instant::now();
         let id = self.proven(r, now, may_fetch).await.unwrap_or_else(|failed| failed);
-        if let Invalid(why) | Unverified(why) = &id {
-            tracing::info!("agent signature {}: {why}", id.label());
+        let elapsed_secs = start.elapsed().as_secs_f64();
+
+        let (outcome, alg) = match &id {
+            Identity::None => ("missing", "none"),
+            Verified { agent } => {
+                tracing::debug!(outcome = "valid", alg = "ed25519", agent = %agent, "agent signature verified");
+                ("valid", "ed25519")
+            }
+            Invalid(why) => {
+                let outcome = if why.contains("expired") {
+                    "expired"
+                } else if why.contains("does not list this key") {
+                    "unknown_key"
+                } else {
+                    "invalid"
+                };
+                tracing::info!(outcome = %outcome, alg = "ed25519", reason = %why, "agent signature invalid");
+                (outcome, "ed25519")
+            }
+            Unverified(why) => {
+                let alg = if why.contains("only ed25519") { "other" } else { "ed25519" };
+                let outcome = if why.contains("did not list this key") || why.contains("could not be read") {
+                    "unknown_key"
+                } else {
+                    "invalid"
+                };
+                tracing::info!(outcome = %outcome, alg = %alg, reason = %why, "agent signature unverified");
+                (outcome, alg)
+            }
+        };
+
+        #[cfg(feature = "metrics")]
+        {
+            let m = crate::observability::global_metrics();
+            m.record_signature_verification(outcome, alg);
+            m.record_middleware_overhead("identity", elapsed_secs);
         }
+        let _ = (outcome, alg, elapsed_secs);
         id
     }
 
@@ -439,14 +475,44 @@ impl Verifier {
     async fn key(&self, url: &str, keyid: &str, now: i64, may_fetch: impl FnOnce() -> bool) -> Result<Vec<u8>, Identity> {
         let (key, due) = self.known(url, keyid, now);
         if due && may_fetch() {
+            let fetch_start = std::time::Instant::now();
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(ToString::to_string))
+                .unwrap_or_default();
             match self.read(url).await {
                 Ok(k) => {
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics().record_upstream_request(
+                        "key_directory",
+                        "fetch_jwks",
+                        "ok",
+                        fetch_start.elapsed().as_secs_f64(),
+                    );
                     let found = k.get(keyid).cloned();
                     self.keep(url, Some(k), now);
                     return found.ok_or_else(|| Invalid("the agent's directory does not list this key".into()));
                 }
                 Err(e) => {
-                    tracing::info!("agent keys: {url}: {e}");
+                    let failure_class = if e.contains("timeout") || e.contains("timed out") {
+                        "timeout"
+                    } else if e.contains("JSON") || e.contains("directory") || e.contains("large") {
+                        "malformed"
+                    } else {
+                        "transport"
+                    };
+                    #[cfg(feature = "metrics")]
+                    {
+                        let m = crate::observability::global_metrics();
+                        m.record_upstream_request(
+                            "key_directory",
+                            "fetch_jwks",
+                            "error",
+                            fetch_start.elapsed().as_secs_f64(),
+                        );
+                        m.record_upstream_error("key_directory", "fetch_jwks", failure_class);
+                    }
+                    tracing::info!(upstream_host = %host, failure_class = %failure_class, reason = %e, "agent key directory fetch failed");
                     self.keep(url, None, now);
                 }
             }

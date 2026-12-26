@@ -227,6 +227,8 @@ impl PaymentMetrics {
         out.push_str("# TYPE mcp_payment_balance_sats gauge\n");
         let _ = writeln!(out, "mcp_payment_balance_sats {}", self.current_balance_sats());
 
+        out.push_str(&crate::observability::global_metrics().render_prometheus());
+
         out
     }
 }

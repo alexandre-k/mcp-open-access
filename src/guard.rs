@@ -152,10 +152,22 @@ impl Guard {
     /// The first thing wrong with any text in `args`, keys of objects included. Use it
     /// for tools that store what they are sent, and refuse the call on a finding.
     pub fn check(&self, args: &Value) -> Option<Finding> {
+        let start = std::time::Instant::now();
+        let finding = self.check_inner(args);
+        #[cfg(feature = "metrics")]
+        crate::observability::global_metrics()
+            .record_middleware_overhead("guard", start.elapsed().as_secs_f64());
+        let _ = start;
+        finding
+    }
+
+    fn check_inner(&self, args: &Value) -> Option<Finding> {
         match args {
             Value::String(s) => self.check_text(s),
-            Value::Array(a) => a.iter().find_map(|v| self.check(v)),
-            Value::Object(o) => o.iter().find_map(|(k, v)| self.check_text(k).or_else(|| self.check(v))),
+            Value::Array(a) => a.iter().find_map(|v| self.check_inner(v)),
+            Value::Object(o) => o
+                .iter()
+                .find_map(|(k, v)| self.check_text(k).or_else(|| self.check_inner(v))),
             _ => None,
         }
     }
@@ -163,24 +175,108 @@ impl Guard {
     /// What is wrong with one text, if anything.
     pub fn check_text(&self, text: &str) -> Option<Finding> {
         if has_hidden(text) {
+            let anomaly = classify_unicode_anomaly(text);
+            tracing::warn!(
+                direction = "request",
+                action = "blocked",
+                anomaly = %anomaly,
+                "guard blocked hidden unicode characters"
+            );
+            #[cfg(feature = "metrics")]
+            crate::observability::global_metrics()
+                .record_unicode_event("request", "blocked", anomaly);
             return Some(Finding::Hidden);
         }
         let t = self.scrubber.test(text);
-        t.matched.then(|| Finding::Secret(t.patterns.keys().cloned().collect()))
+        if t.matched {
+            let cats: Vec<String> = t.patterns.keys().cloned().collect();
+            for cat in &cats {
+                tracing::warn!(
+                    direction = "request",
+                    action = "blocked",
+                    category = %cat,
+                    "guard blocked secret pattern"
+                );
+                #[cfg(feature = "metrics")]
+                crate::observability::global_metrics()
+                    .record_secret_event("request", "blocked", cat);
+            }
+            if cats.is_empty() {
+                tracing::warn!(
+                    direction = "request",
+                    action = "blocked",
+                    category = "server_secret",
+                    "guard blocked secret value"
+                );
+                #[cfg(feature = "metrics")]
+                crate::observability::global_metrics()
+                    .record_secret_event("request", "blocked", "server_secret");
+            }
+            return Some(Finding::Secret(cats));
+        }
+        None
     }
 
     /// Clean a tool's reply in place: hidden characters out, keys and secrets redacted.
     /// The keys of objects are left as they are.
     pub fn clean(&self, reply: &mut Value) {
+        let start = std::time::Instant::now();
+        self.clean_inner(reply);
+        #[cfg(feature = "metrics")]
+        crate::observability::global_metrics()
+            .record_middleware_overhead("guard", start.elapsed().as_secs_f64());
+        let _ = start;
+    }
+
+    fn clean_inner(&self, reply: &mut Value) {
         match reply {
             Value::String(s) => {
-                let r = self.scrubber.scrub(&strip_hidden(s));
-                if r != *s {
-                    *s = r;
+                let stripped = strip_hidden(s);
+                if stripped != *s {
+                    let anomaly = classify_unicode_anomaly(s);
+                    tracing::info!(
+                        direction = "response",
+                        action = "sanitized",
+                        anomaly = %anomaly,
+                        "guard sanitized hidden unicode characters"
+                    );
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics()
+                        .record_unicode_event("response", "sanitized", anomaly);
+                }
+                let scrubbed = self.scrubber.scrub(&stripped);
+                if scrubbed != stripped {
+                    let t = self.scrubber.test(&stripped);
+                    if t.patterns.is_empty() {
+                        tracing::warn!(
+                            direction = "response",
+                            action = "redacted",
+                            category = "server_secret",
+                            "guard redacted secret from response"
+                        );
+                        #[cfg(feature = "metrics")]
+                        crate::observability::global_metrics()
+                            .record_secret_event("response", "redacted", "server_secret");
+                    } else {
+                        for cat in t.patterns.keys() {
+                            tracing::warn!(
+                                direction = "response",
+                                action = "redacted",
+                                category = %cat,
+                                "guard redacted secret from response"
+                            );
+                            #[cfg(feature = "metrics")]
+                            crate::observability::global_metrics()
+                                .record_secret_event("response", "redacted", cat);
+                        }
+                    }
+                }
+                if scrubbed != *s {
+                    *s = scrubbed;
                 }
             }
-            Value::Array(a) => a.iter_mut().for_each(|v| self.clean(v)),
-            Value::Object(o) => o.values_mut().for_each(|v| self.clean(v)),
+            Value::Array(a) => a.iter_mut().for_each(|v| self.clean_inner(v)),
+            Value::Object(o) => o.values_mut().for_each(|v| self.clean_inner(v)),
             _ => {}
         }
     }
@@ -192,8 +288,46 @@ impl Guard {
 ///
 /// Why it could not be read.
 pub fn parse(body: &[u8]) -> Result<Value, String> {
-    let s = std::str::from_utf8(body).map_err(|_| "the body is not UTF-8".to_string())?;
-    assay_canonical::parse_strict(s).map_err(|e| e.to_string())
+    let Ok(s) = std::str::from_utf8(body) else {
+        tracing::warn!(reason = "invalid_utf8", "guard strict json-rpc parse failed");
+        #[cfg(feature = "metrics")]
+        {
+            let m = crate::observability::global_metrics();
+            m.record_guard_parse_error("invalid_utf8");
+            m.record_protocol_error("invalid_jsonrpc");
+        }
+        return Err("the body is not UTF-8".to_string());
+    };
+    assay_canonical::parse_strict(s).map_err(|e| {
+        let msg = e.to_string();
+        let reason = if msg.to_ascii_lowercase().contains("duplicate") {
+            "duplicate_key"
+        } else {
+            "malformed_json"
+        };
+        tracing::warn!(reason = %reason, "guard strict json-rpc parse failed");
+        #[cfg(feature = "metrics")]
+        {
+            let m = crate::observability::global_metrics();
+            m.record_guard_parse_error(reason);
+            m.record_protocol_error("invalid_jsonrpc");
+        }
+        msg
+    })
+}
+
+fn classify_unicode_anomaly(s: &str) -> &'static str {
+    let mut has_control = false;
+    for c in s.chars() {
+        let u = c as u32;
+        if matches!(u, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E | 0x200F | 0x061C) {
+            return "bidi";
+        }
+        if (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || matches!(u, 0x0000..=0x001F | 0x007F..=0x009F) {
+            has_control = true;
+        }
+    }
+    if has_control { "control" } else { "invisible" }
 }
 
 /// Marks and selectors that ordinary text uses: accents written as combining marks,

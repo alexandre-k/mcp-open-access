@@ -28,6 +28,8 @@
 
 #[cfg(feature = "bots")]
 pub mod bots;
+#[cfg(feature = "metrics")]
+pub mod observability;
 #[cfg(feature = "guard")]
 pub mod guard;
 #[cfg(feature = "identity")]

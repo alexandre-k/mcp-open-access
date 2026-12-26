@@ -117,6 +117,8 @@ impl McpRequestInfo {
     #[must_use]
     pub fn from_body(body: &[u8]) -> Self {
         let Ok(val) = serde_json::from_slice::<Value>(body) else {
+            #[cfg(feature = "metrics")]
+            crate::observability::global_metrics().record_protocol_error("invalid_jsonrpc");
             return Self {
                 request_id: "unknown".to_string(),
                 mcp_method: "unknown".to_string(),
@@ -538,6 +540,33 @@ impl McpPaymentGate {
             }
             if verification_failed {
                 self.metrics.record_verification_failure(protocol);
+            }
+
+            let gm = crate::observability::global_metrics();
+            let req_mode = if status == PaymentStatus::Bypassed {
+                "open"
+            } else {
+                mode
+            };
+            gm.record_mcp_request(&info.mcp_method, req_mode, protocol);
+            gm.record_middleware_overhead("payment", (latency_ms as f64) / 1000.0);
+            match status {
+                PaymentStatus::Challenged if !verification_failed => {
+                    gm.record_payment_challenge(mode, protocol);
+                }
+                PaymentStatus::Challenged => {
+                    gm.record_payment_redemption(mode, protocol, "rejected");
+                }
+                PaymentStatus::Paid | PaymentStatus::Tipped => {
+                    gm.record_payment_redemption(mode, protocol, "settled");
+                }
+                PaymentStatus::Untipped if verification_failed => {
+                    gm.record_payment_redemption(mode, protocol, "rejected");
+                }
+                PaymentStatus::Untipped => {
+                    gm.record_payment_challenge(mode, protocol);
+                }
+                PaymentStatus::Bypassed => {}
             }
         }
     }

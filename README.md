@@ -17,6 +17,7 @@ Most MCP servers choose between a sign-up wall and no protection at all. This cr
 | gets your tool to print a key | The key is taken out of the answer, if it has a known shape or is one of yours. |
 | signs its requests | You learn which web address it belongs to, with proof. |
 | asks for the 100th time today | `To go on now, 100 sats buy 10 more notes…`, with a Lightning invoice any wallet can pay. |
+| calls a paid or tip-supported tool | `HTTP 402` (x402, L402, MPP, Cashu NUT-24) or `200 OK` with `X-Payment-Tip: optional` for voluntary tips. |
 | belongs to someone with an account | It signs in with OAuth 2.1. |
 | is a scraper on your web pages | It is sent to `/mcp`, where it is welcome. |
 
@@ -165,7 +166,7 @@ Wrap `PaymentServer` with `McpPaymentGate` to enforce payment or invite voluntar
   - **Unpaid:** Attaches `X-Payment-Tip: optional`, the protocol challenge headers (such as `X-Cashu: creqA...`), and `_meta["mcp-open-access/tip"]` (via `outcome.apply_tip_meta(&mut json_rpc_response)`), allowing tip-capable agents to pay automatically without breaking standard MCP clients.
   - **Inline tip:** If the client sends a payment header (e.g. `X-Cashu: cashuB...`) on the `tools/call` request, it is verified and settled atomically (`PaymentStatus::Tipped`, `X-Payment-Tip: settled`). Malformed, invalid, or double-spent tokens never panic or fail the request — they degrade gracefully to `PaymentStatus::Untipped`.
   - **Post-call tip:** Clients can also submit tips after a call to a dedicated endpoint (e.g. `POST /tip`) backed by `McpPaymentGate::submit_tip` (and `axum::tip_outcome_into_response`), with full `ReplayStore` double-spend protection.
-- **Observability (Grafana-ready):** Every evaluation and tip submission emits structured `tracing` events (`request_id`, `mcp_method`, `tool_name`, `mode`, `payment_status`, `amount_sats`, `protocol`, `latency_ms`) without ever logging raw ecash tokens, preimages, macaroons, or private keys. Enable the `metrics` feature to expose Prometheus counters, settlement latency histograms, and a `BalanceHook` gauge via `PaymentMetrics::render_prometheus()` (or `axum::metrics_into_response` on `/metrics`).
+- **Observability (Grafana-ready):** Every evaluation, guard check, identity verification, and tip submission emits redacted structured `tracing` events without ever logging raw ecash tokens, preimages, macaroons, matched secrets, or private keys. Enable the `metrics` feature to expose Prometheus counters, histograms, and a `BalanceHook` gauge via `PaymentMetrics::render_prometheus()` (or `axum::metrics_into_response` on `/metrics`). See [docs/observability.md](docs/observability.md) for the full metric catalog, PromQL queries, and Loki log fields.
 
 ```rust
 use std::sync::Arc;

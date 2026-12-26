@@ -309,6 +309,19 @@ impl CashuServerHandler {
             reason,
         }
     }
+
+    fn rejected(reason_code: &str, detail: impl Into<String>) -> VerifyOutcome {
+        #[cfg(feature = "metrics")]
+        {
+            let m = crate::observability::global_metrics();
+            m.record_payment_rejection("cashu", reason_code);
+            if reason_code == "malformed" {
+                m.record_protocol_error("decode_failed");
+            }
+        }
+        let _ = reason_code;
+        Self::bad_request(detail)
+    }
 }
 
 impl ChallengeIssuer for CashuServerHandler {
@@ -373,12 +386,12 @@ impl CredentialVerifier for CashuServerHandler {
                 .into_iter()
                 .find(|v| v.trim().starts_with("cashuB"))
             else {
-                return Ok(Self::bad_request("missing cashuB token in X-Cashu header"));
+                return Ok(Self::rejected("malformed", "missing cashuB token in X-Cashu header"));
             };
 
             let token = match CashuTokenV4::decode(raw_token) {
                 Ok(t) => t,
-                Err(e) => return Ok(Self::bad_request(e.to_string())),
+                Err(e) => return Ok(Self::rejected("malformed", e.to_string())),
             };
 
             // 1. Validate mint allowlist.
@@ -389,12 +402,12 @@ impl CredentialVerifier for CashuServerHandler {
                 .iter()
                 .any(|m| m.trim_end_matches('/') == norm_mint)
             {
-                return Ok(Self::bad_request(format!("mint not allowlisted: {}", token.mint)));
+                return Ok(Self::rejected("untrusted_mint", format!("mint not allowlisted: {}", token.mint)));
             }
 
             // 2. Validate unit.
             if !token.unit.eq_ignore_ascii_case(ctx.terms.unit.as_str()) {
-                return Ok(Self::bad_request(format!(
+                return Ok(Self::rejected("unit_mismatch", format!(
                     "unit mismatch: expected {}, got {}",
                     ctx.terms.unit, token.unit
                 )));
@@ -402,10 +415,10 @@ impl CredentialVerifier for CashuServerHandler {
 
             // 3. Validate total amount >= required.
             let Some(total) = token.total_amount() else {
-                return Ok(Self::bad_request("cashu token amount overflow"));
+                return Ok(Self::rejected("malformed", "cashu token amount overflow"));
             };
             if total < ctx.terms.amount.value() {
-                return Ok(Self::bad_request(format!(
+                return Ok(Self::rejected("underpaid", format!(
                     "insufficient amount: required {}, got {total}",
                     ctx.terms.amount.value()
                 )));
@@ -416,26 +429,26 @@ impl CredentialVerifier for CashuServerHandler {
             for group in &token.token {
                 for proof in &group.proofs {
                     if proof.secret.is_empty() {
-                        return Ok(Self::bad_request("cashu proof secret must not be empty"));
+                        return Ok(Self::rejected("malformed", "cashu proof secret must not be empty"));
                     }
                     if let Some(req_lock) = &self.config.required_lock {
                         let Ok(secret_json) = serde_json::from_str::<Value>(&proof.secret) else {
-                            return Ok(Self::bad_request("proof secret is not NUT-10 JSON"));
+                            return Ok(Self::rejected("lock_mismatch", "proof secret is not NUT-10 JSON"));
                         };
                         let Some(arr) = secret_json.as_array() else {
-                            return Ok(Self::bad_request("proof secret is not NUT-10 array"));
+                            return Ok(Self::rejected("lock_mismatch", "proof secret is not NUT-10 array"));
                         };
                         let kind = arr.first().and_then(Value::as_str).unwrap_or("");
                         let data = arr.get(1).and_then(|o| o.get("data")).and_then(Value::as_str).unwrap_or("");
                         if kind != req_lock.kind || data != req_lock.data {
-                            return Ok(Self::bad_request("NUT-10 lock mismatch"));
+                            return Ok(Self::rejected("lock_mismatch", "NUT-10 lock mismatch"));
                         }
                     }
                     proof_secret_hashes.push(hex::encode(Sha256::digest(proof.secret.as_bytes())));
                 }
             }
             if proof_secret_hashes.is_empty() {
-                return Ok(Self::bad_request("cashu token contains no proofs"));
+                return Ok(Self::rejected("malformed", "cashu token contains no proofs"));
             }
 
             // 5. Sort individual proof hashes for order-independent token digest and pre-check ReplayStore.
@@ -450,17 +463,18 @@ impl CredentialVerifier for CashuServerHandler {
 
             if let Some(store) = ctx.replay_store {
                 if store.get_receipt(&token_key).await.map_err(|e| ProtocolError::Backend(e.to_string()))?.is_some() {
-                    return Ok(Self::bad_request("cashu proofs already spent"));
+                    return Ok(Self::rejected("double_spend", "cashu proofs already spent"));
                 }
                 for sh in &proof_secret_hashes {
                     let pkey = format!("cashu:proof:{sh}");
                     if store.get_receipt(&pkey).await.map_err(|e| ProtocolError::Backend(e.to_string()))?.is_some() {
-                        return Ok(Self::bad_request("cashu proofs already spent"));
+                        return Ok(Self::rejected("double_spend", "cashu proofs already spent"));
                     }
                 }
             }
 
             // 6. Redeem/swap at the mint.
+            let mint_start = std::time::Instant::now();
             let reference = match self
                 .mint_client
                 .redeem(
@@ -471,8 +485,39 @@ impl CredentialVerifier for CashuServerHandler {
                 )
                 .await
             {
-                Ok(r) => r,
-                Err(e) => return Ok(Self::bad_request(format!("mint redeem failed: {e}"))),
+                Ok(r) => {
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics().record_upstream_request(
+                        "cashu_mint",
+                        "redeem",
+                        "ok",
+                        mint_start.elapsed().as_secs_f64(),
+                    );
+                    r
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let failure_class = if msg.to_ascii_lowercase().contains("timeout") {
+                        "timeout"
+                    } else if msg.to_ascii_lowercase().contains("transport") || msg.to_ascii_lowercase().contains("connect") {
+                        "transport"
+                    } else {
+                        "rejected"
+                    };
+                    #[cfg(feature = "metrics")]
+                    {
+                        let m = crate::observability::global_metrics();
+                        m.record_upstream_request(
+                            "cashu_mint",
+                            "redeem",
+                            "error",
+                            mint_start.elapsed().as_secs_f64(),
+                        );
+                        m.record_upstream_error("cashu_mint", "redeem", failure_class);
+                    }
+                    let _ = failure_class;
+                    return Ok(Self::rejected("upstream_error", format!("mint redeem failed: {e}")));
+                }
             };
 
             let receipt = PaymentReceipt {
@@ -494,14 +539,14 @@ impl CredentialVerifier for CashuServerHandler {
                     let pkey = format!("cashu:proof:{sh}");
                     match store.claim_once(&pkey, ttl, &receipt).await {
                         Ok(true) => {}
-                        Ok(false) => return Ok(Self::bad_request("cashu proofs already spent")),
-                        Err(e) => return Ok(Self::bad_request(format!("replay store error: {e}"))),
+                        Ok(false) => return Ok(Self::rejected("double_spend", "cashu proofs already spent")),
+                        Err(e) => return Ok(Self::rejected("upstream_error", format!("replay store error: {e}"))),
                     }
                 }
                 match store.claim_once(&token_key, ttl, &receipt).await {
                     Ok(true) => {}
-                    Ok(false) => return Ok(Self::bad_request("cashu proofs already spent")),
-                    Err(e) => return Ok(Self::bad_request(format!("replay store error: {e}"))),
+                    Ok(false) => return Ok(Self::rejected("double_spend", "cashu proofs already spent")),
+                    Err(e) => return Ok(Self::rejected("upstream_error", format!("replay store error: {e}"))),
                 }
             }
 

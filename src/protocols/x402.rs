@@ -288,6 +288,19 @@ impl X402ServerHandler {
         })
     }
 
+    fn rejected(network: &str, reason_code: &str, detail: impl Into<String>) -> VerifyOutcome {
+        #[cfg(feature = "metrics")]
+        {
+            let m = crate::observability::global_metrics();
+            m.record_payment_rejection("x402", reason_code);
+            if reason_code == "malformed" {
+                m.record_protocol_error("decode_failed");
+            }
+        }
+        let _ = reason_code;
+        Self::failed_outcome(network, detail)
+    }
+
     fn failed_outcome(network: &str, reason: impl Into<String>) -> VerifyOutcome {
         let reason = reason.into();
         let resp = X402SettlementResponse {
@@ -364,7 +377,12 @@ impl CredentialVerifier for X402ServerHandler {
 
             let payload = match decode_payment_payload(raw_hdr, self.config.allow_v1_compat && used_v1) {
                 Ok(p) => p,
-                Err(e) => return Ok(Self::failed_outcome("unknown", e.to_string())),
+                Err(ProtocolError::Unsupported(msg)) => {
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics().record_protocol_error("unsupported_version");
+                    return Ok(Self::rejected("unknown", "malformed", msg));
+                }
+                Err(e) => return Ok(Self::rejected("unknown", "malformed", e.to_string())),
             };
 
             let network_str = payload
@@ -485,24 +503,90 @@ impl CredentialVerifier for X402ServerHandler {
                 return Ok(Self::failed_outcome(&network_str, "accepted entry does not match server terms"));
             }
 
+            let verify_start = std::time::Instant::now();
             let vres = match facilitator.verify(&payload, &accepted_req).await {
-                Ok(r) => r,
-                Err(e) => return Ok(Self::failed_outcome(&network_str, format!("facilitator verify error: {e}"))),
+                Ok(r) => {
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics().record_upstream_request(
+                        "x402_facilitator",
+                        "verify",
+                        if r.valid { "ok" } else { "error" },
+                        verify_start.elapsed().as_secs_f64(),
+                    );
+                    r
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let failure_class = if msg.to_ascii_lowercase().contains("timeout") {
+                        "timeout"
+                    } else {
+                        "transport"
+                    };
+                    #[cfg(feature = "metrics")]
+                    {
+                        let m = crate::observability::global_metrics();
+                        m.record_upstream_request(
+                            "x402_facilitator",
+                            "verify",
+                            "error",
+                            verify_start.elapsed().as_secs_f64(),
+                        );
+                        m.record_upstream_error("x402_facilitator", "verify", failure_class);
+                    }
+                    let _ = failure_class;
+                    return Ok(Self::rejected(&network_str, "upstream_error", format!("facilitator verify error: {e}")));
+                }
             };
             if !vres.valid {
-                return Ok(Self::failed_outcome(
+                #[cfg(feature = "metrics")]
+                crate::observability::global_metrics().record_upstream_error("x402_facilitator", "verify", "rejected");
+                return Ok(Self::rejected(
                     &network_str,
+                    "malformed",
                     vres.invalid_reason.unwrap_or_else(|| "verification rejected".into()),
                 ));
             }
 
+            let settle_start = std::time::Instant::now();
             let sres = match facilitator.settle(&payload, &accepted_req).await {
-                Ok(r) => r,
-                Err(e) => return Ok(Self::failed_outcome(&network_str, format!("facilitator settle error: {e}"))),
+                Ok(r) => {
+                    #[cfg(feature = "metrics")]
+                    crate::observability::global_metrics().record_upstream_request(
+                        "x402_facilitator",
+                        "settle",
+                        if r.success { "ok" } else { "error" },
+                        settle_start.elapsed().as_secs_f64(),
+                    );
+                    r
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let failure_class = if msg.to_ascii_lowercase().contains("timeout") {
+                        "timeout"
+                    } else {
+                        "transport"
+                    };
+                    #[cfg(feature = "metrics")]
+                    {
+                        let m = crate::observability::global_metrics();
+                        m.record_upstream_request(
+                            "x402_facilitator",
+                            "settle",
+                            "error",
+                            settle_start.elapsed().as_secs_f64(),
+                        );
+                        m.record_upstream_error("x402_facilitator", "settle", failure_class);
+                    }
+                    let _ = failure_class;
+                    return Ok(Self::rejected(&network_str, "upstream_error", format!("facilitator settle error: {e}")));
+                }
             };
             if !sres.success {
-                return Ok(Self::failed_outcome(
+                #[cfg(feature = "metrics")]
+                crate::observability::global_metrics().record_upstream_error("x402_facilitator", "settle", "rejected");
+                return Ok(Self::rejected(
                     &sres.network,
+                    "upstream_error",
                     sres.error_reason.unwrap_or_else(|| "settlement failed".into()),
                 ));
             }

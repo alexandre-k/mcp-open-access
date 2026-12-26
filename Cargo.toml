@@ -17,7 +17,7 @@ identity = ["dep:base64", "dep:http", "dep:ring", "dep:sfv", "dep:sha2", "dep:tr
 # Read agents' keys with reqwest, from public addresses only.
 http = ["identity", "dep:reqwest", "dep:tokio"]
 # Screen what tools are sent, and clean what they answer.
-guard = ["dep:assay-canonical", "dep:scrubber", "dep:symbi-invis-strip", "dep:zero-width-strip"]
+guard = ["dep:assay-canonical", "dep:scrubber", "dep:symbi-invis-strip", "dep:zero-width-strip", "dep:tracing"]
 # Free calls up to a limit, then a Lightning payment. Needs a wallet: `btcpay`, or your
 # own `Wallet`.
 payment = ["dep:base64", "dep:hex", "dep:http", "dep:ring", "dep:sha2", "dep:tracing"]
@@ -39,8 +39,8 @@ bots = []
 # Role features: compile only server or client code as needed.
 server = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:tracing", "dep:url"]
 client = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:url"]
-# Observability: Prometheus-compatible counters, histograms, and balance gauge for `server`.
-metrics = ["server"]
+# Observability: zero-dependency Prometheus counters, histograms, and balance gauge.
+metrics = []
 # Protocol features (x402 is also defined above for legacy MCP support; these add L402, MPP, Cashu).
 l402 = ["dep:base64", "dep:hex", "dep:ring", "dep:sha2", "dep:subtle"]
 mpp = ["dep:base64", "dep:hex", "dep:ring", "dep:serde", "dep:serde_json_canonicalizer", "dep:sha2", "dep:subtle"]

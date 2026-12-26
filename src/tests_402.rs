@@ -802,3 +802,138 @@ fn test_prometheus_metrics_and_balance_hook() {
         assert!(prom.contains("mcp_payment_balance_sats 12345"), "{prom}");
     });
 }
+
+#[cfg(all(feature = "metrics", feature = "guard", feature = "identity"))]
+#[test]
+fn test_guard_identity_and_upstream_observability_metrics() {
+    use crate::guard::{self, Guard};
+    use crate::identity::{Document, Fetch, Request, Verifier};
+    use crate::observability::global_metrics;
+
+    let gm = global_metrics();
+
+    // 1. Guard: secret + unicode + strict parse errors.
+    let g = Guard::builder().build().unwrap();
+    let secret_before = gm.counter_value(
+        "mcp_guard_secret_events_total",
+        &[("direction", "request"), ("action", "blocked"), ("category", "OpenAiApiKey")],
+    );
+    let _ = g.check(&json!({"text": "key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx12345678"}));
+    let secret_after = gm.counter_value(
+        "mcp_guard_secret_events_total",
+        &[("direction", "request"), ("action", "blocked"), ("category", "OpenAiApiKey")],
+    );
+    assert!(secret_after > secret_before, "expected secret guard counter increment");
+
+    let bidi_before = gm.counter_value(
+        "mcp_guard_unicode_events_total",
+        &[("direction", "request"), ("action", "blocked"), ("anomaly", "bidi")],
+    );
+    let _ = g.check(&json!({"text": "hello\u{202E}world"}));
+    let bidi_after = gm.counter_value(
+        "mcp_guard_unicode_events_total",
+        &[("direction", "request"), ("action", "blocked"), ("anomaly", "bidi")],
+    );
+    assert!(bidi_after > bidi_before, "expected unicode bidi counter increment");
+
+    let mut reply = json!({"text": "clean\u{200B}ed sk-proj-AbCdEfGhIjKlMnOpQrStUvWx12345678"});
+    g.clean(&mut reply);
+    assert!(
+        gm.counter_value(
+            "mcp_guard_unicode_events_total",
+            &[("direction", "response"), ("action", "sanitized"), ("anomaly", "invisible")],
+        ) >= 1
+    );
+    assert!(
+        gm.counter_value(
+            "mcp_guard_secret_events_total",
+            &[("direction", "response"), ("action", "redacted"), ("category", "OpenAiApiKey")],
+        ) >= 1
+    );
+
+    let parse_before = gm.counter_value("mcp_guard_parse_errors_total", &[("reason", "duplicate_key")]);
+    assert!(guard::parse(br#"{"method":"a","method":"b"}"#).is_err());
+    assert!(
+        gm.counter_value("mcp_guard_parse_errors_total", &[("reason", "duplicate_key")])
+            > parse_before
+    );
+
+    // 2. Identity: missing signature check.
+    struct NoopFetch;
+    impl Fetch for NoopFetch {
+        fn get<'a>(&'a self, _url: &'a str, _max: usize) -> BoxFuture<'a, Result<Document, String>> {
+            Box::pin(async { Err("unused".into()) })
+        }
+    }
+    let verifier = Verifier::new(NoopFetch);
+    let id_before = gm.counter_value(
+        "mcp_agent_signature_verifications_total",
+        &[("outcome", "missing"), ("alg", "none")],
+    );
+    block_on(async {
+        let headers = http::HeaderMap::new();
+        let req = Request {
+            headers: &headers,
+            body: b"{}",
+            method: "POST",
+            path: "/mcp",
+            query: None,
+            public_url: "https://mcp.example",
+        };
+        let _ = verifier.check(&req, || false).await;
+    });
+    assert!(
+        gm.counter_value(
+            "mcp_agent_signature_verifications_total",
+            &[("outcome", "missing"), ("alg", "none")],
+        ) > id_before
+    );
+
+    // 3. Payment rejections & upstream mint timeout error.
+    struct FailingMint;
+    impl CashuMintClient for FailingMint {
+        fn redeem<'a>(
+            &'a self,
+            _token: &'a CashuTokenV4,
+            _expected_amount: u64,
+            _expected_unit: &'a str,
+            _expected_lock: Option<&'a Nut10Lock>,
+        ) -> BoxFuture<'a, Result<String, ProtocolError>> {
+            Box::pin(async { Err(ProtocolError::Backend("mint request timeout".into())) })
+        }
+    }
+    block_on(async {
+        let replay = Arc::new(InMemoryReplayStore::new());
+        let mut srv = PaymentServer::new(ServerConfig::default(), replay, None);
+        srv.register_protocol(CashuServerHandler::new(
+            CashuServerConfig {
+                allowed_mints: vec!["https://mint.example.com".into()],
+                use_nut26: false,
+                required_lock: None,
+            },
+            FailingMint,
+        ));
+        let snap = RequestSnapshot::new("POST", "https://mcp.example/mcp", None, vec![]);
+        let terms = PaymentTerms::one_shot_sats(50, 300);
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("x-cashu", make_cashu_token("https://evil.example.com", "s1", 50));
+        let _ = srv.verify_and_settle(&snap, &hdrs, &terms).await.unwrap();
+
+        hdrs.insert("x-cashu", make_cashu_token("https://mint.example.com", "s2", 10));
+        let _ = srv.verify_and_settle(&snap, &hdrs, &terms).await.unwrap();
+
+        hdrs.insert("x-cashu", make_cashu_token("https://mint.example.com", "s3", 50));
+        let _ = srv.verify_and_settle(&snap, &hdrs, &terms).await.unwrap();
+    });
+
+    assert!(gm.counter_value("mcp_payment_rejections_total", &[("protocol", "cashu"), ("reason", "untrusted_mint")]) >= 1);
+    assert!(gm.counter_value("mcp_payment_rejections_total", &[("protocol", "cashu"), ("reason", "underpaid")]) >= 1);
+    assert!(gm.counter_value("mcp_payment_rejections_total", &[("protocol", "cashu"), ("reason", "upstream_error")]) >= 1);
+    assert!(gm.counter_value("mcp_upstream_errors_total", &[("dependency", "cashu_mint"), ("operation", "redeem"), ("failure_class", "timeout")]) >= 1);
+    assert!(gm.histogram_count("mcp_upstream_request_duration_seconds", &[("dependency", "cashu_mint"), ("operation", "redeem"), ("outcome", "error")]) >= 1);
+
+    let rendered = gm.render_prometheus();
+    assert!(rendered.contains("mcp_middleware_overhead_seconds_bucket"));
+    assert!(rendered.contains("mcp_agent_signature_verifications_total"));
+}
