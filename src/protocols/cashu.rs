@@ -411,10 +411,14 @@ impl CredentialVerifier for CashuServerHandler {
                 )));
             }
 
-            // 4. Validate optional NUT-10 lock on all proofs.
-            if let Some(req_lock) = &self.config.required_lock {
-                for group in &token.token {
-                    for proof in &group.proofs {
+            // 4. Validate non-empty proofs and optional NUT-10 lock on all proofs.
+            let mut proof_secret_hashes: Vec<String> = Vec::new();
+            for group in &token.token {
+                for proof in &group.proofs {
+                    if proof.secret.is_empty() {
+                        return Ok(Self::bad_request("cashu proof secret must not be empty"));
+                    }
+                    if let Some(req_lock) = &self.config.required_lock {
                         let Ok(secret_json) = serde_json::from_str::<Value>(&proof.secret) else {
                             return Ok(Self::bad_request("proof secret is not NUT-10 JSON"));
                         };
@@ -427,17 +431,34 @@ impl CredentialVerifier for CashuServerHandler {
                             return Ok(Self::bad_request("NUT-10 lock mismatch"));
                         }
                     }
+                    proof_secret_hashes.push(hex::encode(Sha256::digest(proof.secret.as_bytes())));
                 }
+            }
+            if proof_secret_hashes.is_empty() {
+                return Ok(Self::bad_request("cashu token contains no proofs"));
             }
 
-            // 5. Claim proof secrets in shared ReplayStore before/with mint redemption.
+            // 5. Sort individual proof hashes for order-independent token digest and pre-check ReplayStore.
+            proof_secret_hashes.sort();
+            proof_secret_hashes.dedup();
             let mut proof_hasher = Sha256::new();
-            for group in &token.token {
-                for proof in &group.proofs {
-                    proof_hasher.update(proof.secret.as_bytes());
-                }
+            for sh in &proof_secret_hashes {
+                proof_hasher.update(sh.as_bytes());
             }
             let proof_digest = hex::encode(proof_hasher.finalize());
+            let token_key = format!("cashu:{proof_digest}");
+
+            if let Some(store) = ctx.replay_store {
+                if store.get_receipt(&token_key).await.map_err(|e| ProtocolError::Backend(e.to_string()))?.is_some() {
+                    return Ok(Self::bad_request("cashu proofs already spent"));
+                }
+                for sh in &proof_secret_hashes {
+                    let pkey = format!("cashu:proof:{sh}");
+                    if store.get_receipt(&pkey).await.map_err(|e| ProtocolError::Backend(e.to_string()))?.is_some() {
+                        return Ok(Self::bad_request("cashu proofs already spent"));
+                    }
+                }
+            }
 
             // 6. Redeem/swap at the mint.
             let reference = match self
@@ -468,8 +489,16 @@ impl CredentialVerifier for CashuServerHandler {
             };
 
             if let Some(store) = ctx.replay_store {
-                let proof_key = format!("cashu:{proof_digest}");
-                match store.claim_once(&proof_key, ctx.terms.ttl_secs.max(3600), &receipt).await {
+                let ttl = ctx.terms.ttl_secs.max(3600);
+                for sh in &proof_secret_hashes {
+                    let pkey = format!("cashu:proof:{sh}");
+                    match store.claim_once(&pkey, ttl, &receipt).await {
+                        Ok(true) => {}
+                        Ok(false) => return Ok(Self::bad_request("cashu proofs already spent")),
+                        Err(e) => return Ok(Self::bad_request(format!("replay store error: {e}"))),
+                    }
+                }
+                match store.claim_once(&token_key, ttl, &receipt).await {
                     Ok(true) => {}
                     Ok(false) => return Ok(Self::bad_request("cashu proofs already spent")),
                     Err(e) => return Ok(Self::bad_request(format!("replay store error: {e}"))),

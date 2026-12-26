@@ -2,6 +2,16 @@
 
 #[cfg(feature = "axum")]
 pub mod axum;
+pub mod mcp_gate;
+#[cfg(feature = "metrics")]
+pub mod metrics;
+
+pub use mcp_gate::{
+    DEFAULT_TIP_META_KEY, EnforcementMode, HEADER_X_PAYMENT_TIP, McpGateConfig, McpGateOutcome,
+    McpPaymentGate, McpRequestInfo, PaymentStatus,
+};
+#[cfg(feature = "metrics")]
+pub use metrics::{BalanceHook, PaymentMetrics};
 
 use serde_json::json;
 use std::collections::HashMap;

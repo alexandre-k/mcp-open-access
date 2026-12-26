@@ -37,8 +37,10 @@ bots = []
 
 # --- Multi-protocol HTTP 402 ("Payment Required") library ---
 # Role features: compile only server or client code as needed.
-server = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:url"]
+server = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:tracing", "dep:url"]
 client = ["dep:base64", "dep:hex", "dep:http", "dep:lightning-invoice", "dep:ring", "dep:serde", "dep:sha2", "dep:subtle", "dep:thiserror", "dep:url"]
+# Observability: Prometheus-compatible counters, histograms, and balance gauge for `server`.
+metrics = ["server"]
 # Protocol features (x402 is also defined above for legacy MCP support; these add L402, MPP, Cashu).
 l402 = ["dep:base64", "dep:hex", "dep:ring", "dep:sha2", "dep:subtle"]
 mpp = ["dep:base64", "dep:hex", "dep:ring", "dep:serde", "dep:serde_json_canonicalizer", "dep:sha2", "dep:subtle"]
