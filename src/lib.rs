@@ -20,7 +20,9 @@
 //!   standalone, multi-protocol HTTP 402 (`Payment Required`) library supporting
 //!   **x402** (v2 + v1 compat), **L402**, **MPP** (`draft-httpauth-payment-01`),
 //!   and **Cashu** (NUT-24), gated by role (`server`, `client`), protocol
-//!   (`x402`, `l402`, `mpp`, `cashu`), and adapter (`mcp`, `axum`, `reqwest`) features.
+//!   (`x402`, `l402`, `mpp`, `cashu`), observability (`metrics`), and adapter
+//!   (`mcp`, `axum`, `reqwest`) features. [`server::McpPaymentGate`] adds
+//!   MCP-aware `Mandatory` (`402`) and non-blocking `OptionalTip` enforcement.
 //!
 //! Each part is a feature that works without the others.
 

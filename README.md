@@ -92,7 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `phoenixd` | Makes those invoices with your own [phoenixd](https://phoenix.acinq.co/server). Leave it out to use another node. |
 | `oauth` | The core of an OAuth 2.1 server for MCP: client registration, PKCE, refresh tokens that change on each use, revocation. |
 | `bots` | Recognises scrapers and HTTP libraries on your web pages, and gives you the `429`, `Link` header and `robots.txt` that point them to `/mcp`. |
-| `server` | Framework-agnostic HTTP 402 `PaymentServer`: authz-before-settlement extraction, simultaneous multi-protocol `402` challenges, deterministic proof dispatch, shared one-shot Lightning invoices, and cross-protocol `ReplayStore`. |
+| `server` | Framework-agnostic HTTP 402 `PaymentServer`, MCP-aware `McpPaymentGate` (`Mandatory` `402` or `OptionalTip`), structured `tracing`, and cross-protocol `ReplayStore`. |
+| `metrics` | Grafana-ready Prometheus `/metrics` counters, settlement latency histogram, and balance gauge hook (`PaymentMetrics`) for `server`. |
 | `client` | Transport-agnostic HTTP 402 `PaymentClient`: multi-protocol challenge parsing, `Accept-Payment` negotiation, priority rail selection, fail-closed `SpendingPolicy`, and pluggable wallet traits. |
 | `l402` | L402 (Lightning Labs) `WWW-Authenticate: L402` / `LSAT` challenges and chained HMAC-SHA256 macaroons with client-side caveat attenuation. |
 | `mpp` | Machine Payments Protocol (`draft-httpauth-payment-01`): `Accept-Payment`, JCS (RFC 8785) `request` encoding, HMAC-bound `id`, RFC 9530 `Content-Digest`, and RFC 9457 Problem Details. |
@@ -105,7 +106,7 @@ All default MCP features are on by default. To depend only on the HTTP 402 serve
 
 ```toml
 # Server binary (only server + desired protocols)
-mcp-open-access = { version = "0.4", default-features = false, features = ["server", "x402", "l402", "mpp", "cashu", "axum"] }
+mcp-open-access = { version = "0.5", default-features = false, features = ["server", "x402", "l402", "mpp", "cashu", "axum", "metrics"] }
 
 # Client binary (only client + desired protocols)
 mcp-open-access = { version = "0.4", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest"] }
@@ -149,6 +150,42 @@ async fn handle_request(server: &PaymentServer, req: &RequestSnapshot, headers: 
         }
         VerificationOutcome::Rejected { status, headers, body, .. } => {
             let _ = (status, headers, body);
+        }
+    }
+}
+```
+
+### MCP-Aware 402 & Voluntary Tips (`McpPaymentGate`)
+
+Wrap `PaymentServer` with `McpPaymentGate` to enforce payment or invite voluntary tips per MCP JSON-RPC method:
+
+- **Method awareness:** `initialize` and `tools/list` are **always bypassed** (`PaymentStatus::Bypassed`) so standard MCP clients can connect and discover tools without friction. By default, only `tools/call` is gated.
+- **Mandatory (`EnforcementMode::Mandatory`):** Unpaid `tools/call` requests receive `HTTP 402` with all enabled challenge headers (e.g. `X-Cashu: creqA...`, `WWW-Authenticate`, `PAYMENT-REQUIRED`). Valid payment credentials settle atomically via `ReplayStore` and proceed (`PaymentStatus::Paid`).
+- **Optional Tip (`EnforcementMode::OptionalTip`):** `tools/call` requests **always succeed with `HTTP 200 OK`**, even when unpaid:
+  - **Unpaid:** Attaches `X-Payment-Tip: optional`, the protocol challenge headers (such as `X-Cashu: creqA...`), and `_meta["mcp-open-access/tip"]` (via `outcome.apply_tip_meta(&mut json_rpc_response)`), allowing tip-capable agents to pay automatically without breaking standard MCP clients.
+  - **Inline tip:** If the client sends a payment header (e.g. `X-Cashu: cashuB...`) on the `tools/call` request, it is verified and settled atomically (`PaymentStatus::Tipped`, `X-Payment-Tip: settled`). Malformed, invalid, or double-spent tokens never panic or fail the request — they degrade gracefully to `PaymentStatus::Untipped`.
+  - **Post-call tip:** Clients can also submit tips after a call to a dedicated endpoint (e.g. `POST /tip`) backed by `McpPaymentGate::submit_tip` (and `axum::tip_outcome_into_response`), with full `ReplayStore` double-spend protection.
+- **Observability (Grafana-ready):** Every evaluation and tip submission emits structured `tracing` events (`request_id`, `mcp_method`, `tool_name`, `mode`, `payment_status`, `amount_sats`, `protocol`, `latency_ms`) without ever logging raw ecash tokens, preimages, macaroons, or private keys. Enable the `metrics` feature to expose Prometheus counters, settlement latency histograms, and a `BalanceHook` gauge via `PaymentMetrics::render_prometheus()` (or `axum::metrics_into_response` on `/metrics`).
+
+```rust
+use std::sync::Arc;
+use mcp_open_access::core::{HeaderMap, PaymentTerms, RequestSnapshot};
+use mcp_open_access::server::{
+    InMemoryReplayStore, McpGateConfig, McpGateOutcome, McpPaymentGate, PaymentServer, ServerConfig,
+};
+
+async fn handle_mcp(server: Arc<PaymentServer>, req: &RequestSnapshot, headers: &HeaderMap) {
+    // Switch between `McpGateConfig::mandatory(...)` and `McpGateConfig::optional_tip(...)`.
+    let gate = McpPaymentGate::new(server, McpGateConfig::optional_tip(PaymentTerms::one_shot_sats(21, 300)));
+
+    match gate.evaluate(req, headers).await.unwrap() {
+        McpGateOutcome::Proceed { response_headers, .. } => {
+            // Execute MCP tool, attach `response_headers`, and return HTTP 200 OK.
+            let _ = response_headers;
+        }
+        McpGateOutcome::Challenge(ch) => {
+            // Mandatory mode only: return HTTP 402/400 with `ch.headers` and `ch.body`.
+            let _ = ch;
         }
     }
 }

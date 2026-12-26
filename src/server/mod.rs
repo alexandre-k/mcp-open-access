@@ -1,4 +1,6 @@
-//! Framework-agnostic HTTP 402 server (`PaymentServer`), replay protection, and backend traits.
+//! Framework-agnostic HTTP 402 server (`PaymentServer`), MCP-aware `McpPaymentGate`
+//! (`Mandatory` `402` and non-blocking `OptionalTip`), Prometheus `PaymentMetrics`,
+//! replay protection, and backend traits.
 
 #[cfg(feature = "axum")]
 pub mod axum;
